@@ -1,5 +1,6 @@
 // backend/src/controllers/admin.controller.ts
 import { Request, Response } from 'express';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { splitTextIntoChunks } from '../utils/textSplitter';
 import { getEmbedding, toPgVector } from '../services/embedding.service';
@@ -7,7 +8,7 @@ import { getEmbedding, toPgVector } from '../services/embedding.service';
 export const ingestKnowledge = async (req: Request, res: Response) => {
   try {
     // 1. Validate Input
-    const { subjectId, type, content, metadata } = req.body;
+    const { subjectId, type, content, metadata } = req.body || {};
     if (typeof subjectId !== 'string' || !subjectId || typeof content !== 'string' || content.trim().length < 50) {
       return res.status(400).json({ success: false, error: "A subjectId and at least 50 characters of content are required." });
     }
@@ -26,23 +27,20 @@ export const ingestKnowledge = async (req: Request, res: Response) => {
     }
 
     // Insert all vectors atomically.
-    await prisma.$transaction(async (tx) => {
-      for (const [index, chunk] of chunks.entries()) {
-        await tx.$executeRaw`
-          INSERT INTO "KnowledgeChunk" ("id", "subjectId", "sourceType", "metadata", "content", "embedding", "createdAt")
-          VALUES (
-            gen_random_uuid()::text,
-            ${subjectId}, 
-            ${type || 'GENERAL'}, 
-            ${metadata ? JSON.stringify(metadata) : '{}'}::jsonb, 
-            ${chunk}, 
-            ${vectors[index]}::vector,
-            NOW()
-          )
-        `;
-
-      }
-    });
+    const metadataJson = metadata ? JSON.stringify(metadata) : '{}';
+    const rows = chunks.map((chunk, index) => Prisma.sql`(
+      gen_random_uuid()::text,
+      ${subjectId},
+      ${type || 'GENERAL'},
+      ${metadataJson}::jsonb,
+      ${chunk},
+      ${vectors[index]}::vector,
+      NOW()
+    )`);
+    await prisma.$executeRaw(Prisma.sql`
+      INSERT INTO "KnowledgeChunk" ("id", "subjectId", "sourceType", "metadata", "content", "embedding", "createdAt")
+      VALUES ${Prisma.join(rows)}
+    `);
 
     return res.status(200).json({ 
       success: true, 
@@ -59,7 +57,7 @@ export const ingestKnowledge = async (req: Request, res: Response) => {
 };
 export const addSubject = async (req: Request, res: Response) => {
   try {
-    const { code, name, semester, branch } = req.body;
+    const { code, name, semester, branch } = req.body || {};
     const semesterNumber = Number(semester);
     if (typeof code !== 'string' || !code.trim() || typeof name !== 'string' || !name.trim() ||
         !Number.isInteger(semesterNumber) || semesterNumber < 1 || semesterNumber > 12 ||

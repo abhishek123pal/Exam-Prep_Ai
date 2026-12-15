@@ -25,7 +25,7 @@ export class LLMOrchestrator {
     new OpenAICompatibleAdapter(
       'https://api.groq.com/openai/v1/chat/completions',
       process.env.GROQ_API_KEY || '',
-      'llama-3.1-8b-instant', // FIX: Updated to a live, non-deprecated Groq model identifier
+      'openai/gpt-oss-20b',
       'GROQ'
     )
   ];

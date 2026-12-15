@@ -3,8 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Search, Sparkles, Flame, Target, BookOpen, 
-  FileText, AlertTriangle, ChevronRight, BrainCircuit, 
-  Book, Layers, CornerDownLeft, Database
+  FileText, BrainCircuit, Book, CornerDownLeft
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -17,10 +16,6 @@ interface Subject {
   name: string;
   code: string;
 }
-
-const MOCK_SOURCES = [
-  { title: "AKTU Quantum - AI Context", type: "RAG Engine", domain: "internal", icon: <Database size={14} className="text-indigo-400" /> },
-];
 
 function getChatSessionId() {
   const storageKey = 'examprep-chat-session-id';
@@ -104,31 +99,19 @@ export default function DashboardPage() {
       const decoder = new TextDecoder();
       let remainingBuffer = '';
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        remainingBuffer += decoder.decode(value, { stream: true });
-        const lines = remainingBuffer.split('\n');
-        remainingBuffer = lines.pop() || '';
-
-        for (const line of lines) {
+      const processLine = (line: string) => {
           const cleanLine = line.trim();
-          if (!cleanLine) continue;
+          if (!cleanLine) return;
 
           if (cleanLine.startsWith('data: ')) {
             const rawData = cleanLine.slice(6);
-            if (rawData === '[DONE]') {
-              setIsSearching(false);
-              continue;
-            }
+            if (rawData === '[DONE]') return;
 
             try {
               const parsed = JSON.parse(rawData);
               if (parsed.error) {
                 setAiResponse((prev) => prev + `\n\n❌ **Error:** ${parsed.error}`);
-                setIsSearching(false);
-                break;
+                return;
               }
 
               if (parsed.text) {
@@ -141,11 +124,25 @@ export default function DashboardPage() {
               // Ignore partial JSON chunks natively
             }
           }
-        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        remainingBuffer += decoder.decode(value, { stream: true });
+        const lines = remainingBuffer.split('\n');
+        remainingBuffer = lines.pop() || '';
+        lines.forEach(processLine);
       }
-    } catch (error: any) {
+      remainingBuffer += decoder.decode();
+      if (remainingBuffer.trim()) {
+        processLine(remainingBuffer);
+      }
+    } catch (error: unknown) {
       console.error("Stream Crash:", error);
       setAiResponse(`\n\n❌ **System Failure:** Could not establish pipeline. Is the backend running?`);
+    } finally {
       setIsSearching(false);
     }
   };
@@ -264,63 +261,12 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            {/* PROGRESS & RECOMMENDATIONS */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="bg-[#0d0d0d] border border-white/5 rounded-2xl p-6 flex flex-col justify-between space-y-6">
-                <div className="flex justify-between items-start">
-                  <div>
-                    <h3 className="text-lg font-medium text-white mb-1">Your Progress</h3>
-                    <p className="text-xs text-slate-500">Information Technology • Sem 6</p>
-                  </div>
-                  <div className="bg-emerald-500/10 text-emerald-400 px-3 py-1 rounded-full text-xs font-bold border border-emerald-500/20">
-                    12 Day Streak 🔥
-                  </div>
-                </div>
-                <div className="space-y-4">
-                  <ProgressRow label="Overall Exam Readiness" value={68} color="bg-indigo-500" />
-                  <ProgressRow label="Syllabus Coverage" value={42} color="bg-cyan-500" />
-                </div>
-              </div>
-
-              <div className="bg-[#0d0d0d] border border-white/5 rounded-2xl p-6 space-y-4">
-                <h3 className="text-lg font-medium text-white flex items-center gap-2">
-                  <AlertTriangle className="text-amber-500" size={18} /> AI Recommendations
-                </h3>
-                <div className="space-y-3">
-                  <RecommendationItem 
-                    topic="Bottom-up Parsing" 
-                    desc="AKTU repeats this 85% of the time." 
-                    onClick={() => handleAISearch(undefined, "Explain Bottom-up Parsing in depth focusing on LR parsers and shift-reduce conflicts as per AKTU trend.", "chat")}
-                  />
-                  <RecommendationItem 
-                    topic="Database Indexing (B+ Trees)" 
-                    desc="Highly expected 10-marker for Section B." 
-                    onClick={() => handleAISearch(undefined, "Explain B+ Tree indexing structures and why they are optimized for disk systems over standard binary trees.", "chat")}
-                  />
-                </div>
-              </div>
+            <div className="rounded-2xl border border-white/5 bg-[#0d0d0d] p-6 text-sm text-slate-400">
+              Study progress and personalized recommendations will appear here when progress tracking is available.
             </div>
           </div>
         ) : (
           <div className="space-y-6 animate-fade-in">
-            {/* EVALUATED CONTEXT */}
-            <div className="space-y-3">
-              <h4 className="text-xs font-semibold text-slate-500 uppercase tracking-wider flex items-center gap-2">
-                <Layers size={12} /> Evaluated Context
-              </h4>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {MOCK_SOURCES.map((src, idx) => (
-                  <div key={idx} className="bg-[#0d0d0d] border border-white/5 p-3 rounded-xl flex flex-col justify-between space-y-2">
-                    <div className="flex items-center gap-2">
-                      {src.icon}
-                      <span className="text-xs font-medium text-slate-200 truncate">{src.title}</span>
-                    </div>
-                    <span className="text-[10px] text-slate-500">{src.domain} • {src.type}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
             {/* THE STREAMING RENDER BLOCK */}
             <div className="text-slate-300 text-sm md:text-base leading-relaxed p-6 bg-[#090909] border border-white/5 rounded-2xl shadow-inner min-h-50">
               {aiResponse === '' && isSearching ? (
@@ -367,34 +313,6 @@ function ActionCard({ icon, title, desc, onClick }: { icon: React.ReactNode; tit
   );
 }
 
-function ProgressRow({ label, value, color }: { label: string; value: number; color: string }) {
-  return (
-    <div className="space-y-1.5">
-      <div className="flex justify-between text-xs">
-        <span className="text-slate-400">{label}</span>
-        <span className="text-slate-200 font-medium">{value}%</span>
-      </div>
-      <div className="w-full bg-white/5 rounded-full h-1.5 overflow-hidden">
-        <div className={`${color} h-full rounded-full`} style={{ width: `${value}%` }}></div>
-      </div>
-    </div>
-  );
-}
-
-function RecommendationItem({ topic, desc, onClick }: { topic: string; desc: string; onClick: () => void }) {
-  return (
-    <div 
-      onClick={onClick}
-      className="flex gap-2 items-start p-2.5 bg-white/5 rounded-xl border border-white/5 hover:bg-white/10 transition-colors cursor-pointer group w-full"
-    >
-      <ChevronRight className="text-slate-600 mt-0.5 group-hover:text-indigo-400 transition-colors" size={14} />
-      <div>
-        <h4 className="text-xs font-semibold text-slate-200 group-hover:text-indigo-400 transition-colors">{topic}</h4>
-        <p className="text-[11px] text-slate-500 mt-0.5">{desc}</p>
-      </div>
-    </div>
-  );
-}
 
 
 
