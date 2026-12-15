@@ -50,7 +50,11 @@ export default function AdminDashboard() {
       const result = await res.json().catch(() => ({}));
       
       if (res.ok && result.success) {
-        showNotification(`${endpoint.toUpperCase()} data synced successfully! 🎉`);
+        if (endpoint === 'subjects' && typeof result.data?.id === 'string') {
+          showNotification(`Subject created. UUID: ${result.data.id}`);
+        } else {
+          showNotification(`${endpoint.toUpperCase()} data synced successfully! 🎉`);
+        }
       } else {
         showNotification(`Error: ${result.error || 'Request failed'}`, false);
       }

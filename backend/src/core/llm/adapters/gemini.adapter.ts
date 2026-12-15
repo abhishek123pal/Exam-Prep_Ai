@@ -1,17 +1,25 @@
 import { BaseAdapter, StreamChunk } from './base.adapter';
 
 export class GeminiAdapter extends BaseAdapter {
-  private apiKey = process.env.GEMINI_API_KEY;
-
   async stream(prompt: string, history: any[]): Promise<AsyncGenerator<StreamChunk, void, unknown>> {
-    // History handling to match Gemini structure
-    const contents = [...history, { role: 'user', parts: [{ text: prompt }] }];
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) throw new Error('GEMINI_API_KEY is not configured.');
+
+    const contents = [
+      ...history
+        .filter((message) => message.role === 'user' || message.role === 'assistant')
+        .map((message) => ({
+          role: message.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: message.content }],
+        })),
+      { role: 'user', parts: [{ text: prompt }] },
+    ];
 
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:streamGenerateContent?key=${process.env.GEMINI_API_KEY}`,
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({ contents, generationConfig: { maxOutputTokens: 2048 } })
       }
     );

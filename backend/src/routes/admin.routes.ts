@@ -13,12 +13,12 @@ router.use((req, res, next) => {
 router.post("/subjects", addSubject);
 
 router.post("/syllabus", (req, res) => {
-    req.body.type = "SYLLABUS";
+    req.body = { ...(req.body || {}), type: "SYLLABUS" };
     return ingestKnowledge(req, res);
 });
 
 router.post("/pyq", (req, res) => {
-    req.body.type = "PYQ";
+    req.body = { ...(req.body || {}), type: "PYQ" };
     return ingestKnowledge(req, res);
 });
 
