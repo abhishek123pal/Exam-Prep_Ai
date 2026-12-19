@@ -250,7 +250,7 @@ export default function DashboardPage() {
                   icon={<FileText className="text-indigo-400" size={18} />} 
                   title="Generate Mock" 
                   desc="Full 70-mark pattern" 
-                  onClick={() => handleAISearch(undefined, "Create a full 70-mark sample question paper strictly following the official AKTU structure.", "sample_paper")}
+                  onClick={() => handleAISearch(undefined, "Create a 70-mark sample question paper using the configured section pattern.", "sample_paper")}
                 />
                 <ActionCard 
                   icon={<BookOpen className="text-cyan-400" size={18} />} 

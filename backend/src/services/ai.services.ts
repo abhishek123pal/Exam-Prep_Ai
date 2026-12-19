@@ -57,10 +57,11 @@ export const generateSamplePaper = async (subjectId: string) => {
       ${knowledgeContext}
 
       --- EXAM STRUCTURE COMPLIANCE ---
-      Generate the paper exactly in this standard university structure:
-      - **SECTION A (Short Answer Type)**: 10 compulsory questions of 2 marks each (covering all syllabus units uniformly).
-      - **SECTION B (Medium/Long Answer Type)**: 5 questions of 10 marks each (Student must attempt any 3).
-      - **SECTION C (Deep/Numerical/Design Type)**: 5 long conceptual/numerical questions of 10 marks each with internal choice (Student must attempt any 3).
+      Generate a 70-mark paper using exactly this structure:
+      - Section A (14 marks): Q1(a) through Q1(g), seven short answers or definitions, 2 marks each. Attempt all seven.
+      - Section B (21 marks): Q2(a) through Q2(e), five descriptive questions, 7 marks each. Attempt any three.
+      - Section C (35 marks): Q3 through Q7, each with two alternatives (a) and (b). Each alternative is worth 7 marks. Attempt one alternative from each question.
+      State the attempt instructions and marks for each section. Check that the attempted marks total 14 + 21 + 35 = 70. Avoid repeating questions.
 
       Ensure the questions are high-probability questions derived strictly from the overlapping concepts between the Syllabus and high-frequency PYQs. Do NOT default to unrelated topics. Output inside a clean, beautiful Markdown template.
     `;
