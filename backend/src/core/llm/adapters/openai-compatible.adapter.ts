@@ -1,99 +1,52 @@
-
-import { BaseAdapter, StreamChunk } from './base.adapter';
-
-// Strict interface for chat history instead of 'any'
-interface ChatMessage {
-  role: 'user' | 'assistant' | 'system';
-  content: string;
-}
+import { BaseAdapter, type StreamChunk } from './base.adapter';
+import type { ChatMessage } from '../../../utils/launch-safety';
+import { readSseData } from '../../../utils/sse';
 
 export class OpenAICompatibleAdapter extends BaseAdapter {
   constructor(
     private apiUrl: string,
     private apiKey: string,
     private modelName: string,
-    private providerName: string
-  ) {
-    super();
-  }
+    private providerName: string,
+  ) { super(); }
 
-  async stream(prompt: string, history: ChatMessage[]): Promise<AsyncGenerator<StreamChunk, void, unknown>> {
-    if (!this.apiKey) {
-      throw new Error(`CRITICAL: Missing API Key for provider: ${this.providerName}`);
-    }
-    if (!prompt || prompt.trim() === '') {
-      throw new Error("Validation Error: Prompt cannot be empty!");
-    }
-
-    // Construct the structured conversation cleanly
-    const messages: ChatMessage[] = [...history, { role: 'user', content: prompt }];
-
-    // Safe logging: Never log raw payloads that could leak sensitive prompt data or tokens
-    console.log(`🚀 [${this.providerName}] Initializing stream request. Total messages in context: ${messages.length}`);
-
+  async stream(prompt: string, history: ChatMessage[], signal: AbortSignal): Promise<AsyncGenerator<StreamChunk, void, unknown>> {
+    if (!this.apiKey) throw new Error('Provider is not configured.');
     const response = await fetch(this.apiUrl, {
       method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${this.apiKey}`,
-        'Content-Type': 'application/json'
-      },
+      signal,
+      headers: { Authorization: 'Bearer ' + this.apiKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: this.modelName,
-        messages: messages,
-        stream: true
-      })
+        messages: [...history, { role: 'user', content: prompt }],
+        stream: true,
+        max_completion_tokens: 6144,
+      }),
     });
-
     if (!response.ok) {
-      const errorText = await response.text().catch(() => response.statusText);
-      throw new Error(`[${this.providerName}] API Stream Error [${response.status}]: ${errorText}`);
+      await response.body?.cancel().catch(() => {});
+      throw new Error(this.providerName + ' returned HTTP ' + response.status);
     }
-
     const reader = response.body?.getReader();
-    if (!reader) {
-      throw new Error(`[${this.providerName}] Stream reader initialization failed.`);
-    }
-
+    if (!reader) throw new Error('Provider returned no stream.');
     return this.parseStream(reader);
   }
 
-  private async *parseStream(
-    reader: ReadableStreamDefaultReader<Uint8Array>
-  ): AsyncGenerator<StreamChunk, void, unknown> {
-    const decoder = new TextDecoder();
-    let remainingData = '';
-
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        const lines = (remainingData + decoder.decode(value, { stream: true })).split('\n');
-        remainingData = lines.pop() || '';
-
-        for (const line of lines) {
-          const cleanLine = line.trim();
-          if (!cleanLine || cleanLine === 'data: [DONE]') continue;
-          
-          if (cleanLine.startsWith('data: ')) {
-            try {
-              // Extract payload avoiding slice magic strings where possible
-              const rawJson = cleanLine.substring(6); 
-              const parsed = JSON.parse(rawJson);
-              const text = parsed.choices?.[0]?.delta?.content || '';
-              
-              if (text) {
-                yield { text, provider: this.providerName };
-              }
-            } catch (e) {
-              // Silent drop for incomplete/malformed SSE frames only
-            }
-          }
-        }
+  private async *parseStream(reader: ReadableStreamDefaultReader<Uint8Array>): AsyncGenerator<StreamChunk, void, unknown> {
+    let stopped = false;
+    for await (const data of readSseData(reader)) {
+      if (data === '[DONE]') {
+        if (!stopped) throw new Error('Missing successful provider finish reason.');
+        return;
       }
-    } finally {
-      // Ensure the stream lock is released when the consumer breaks or finishes
-      reader.releaseLock();
+      const frame = JSON.parse(data);
+      if (frame.error) throw new Error('Provider reported a streaming error.');
+      const choice = frame.choices?.[0];
+      if (choice?.finish_reason && choice.finish_reason !== 'stop') throw new Error('Provider did not finish successfully.');
+      if (choice?.finish_reason === 'stop') stopped = true;
+      const text = choice?.delta?.content;
+      if (typeof text === 'string' && text) yield { text, provider: this.providerName };
     }
+    throw new Error('Provider stream ended without [DONE].');
   }
 }

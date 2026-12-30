@@ -13,18 +13,21 @@ The project is an early-stage application. Some navigation pages are placeholder
 - **Retrieval-augmented responses:** Retrieve relevant chunks for a subject and include them with the study prompt sent to the model.
 - **Streaming answers:** Receive generated responses over Server-Sent Events (SSE).
 - **Provider fallback:** Try Cerebras, Gemini, and Groq in sequence when a provider cannot start a response stream.
-- **Semantic response cache:** Reuse sufficiently similar cached answers within the same subject and request type.
-- **Conversation history:** Store the last 10 messages in Redis with a 24-hour expiry when configured, or in process memory for local development.
+- **Response cache:** Disabled by default for launch. Optional exact replay only within the same conversation, subject, mode, history and knowledge revision.
+- **Conversation history:** Store bounded, subject-specific conversations in Redis with a 24-hour expiry, or bounded process memory when Redis is not configured.
 - **Admin protection:** Require a shared bearer key for subject creation and knowledge ingestion routes.
 
 ## Request flow
 
-1. An admin creates a subject and submits syllabus or past-paper text.
-2. The backend splits text into chunks, requests 768-dimensional document embeddings, and stores them in the subject's `KnowledgeChunk` rows.
-3. A chat request is validated, rate-limited, and scrubbed for common email, phone, and IP patterns.
-4. The backend embeds the question and checks the semantic cache for the same subject and request type. A cache match requires a cosine similarity of at least `0.85`.
-5. On a cache miss, the backend retrieves up to three relevant knowledge chunks (similarity greater than `0.3`), combines them with subject syllabus/PYQ records, then requests a streamed answer through the provider fallback chain.
-6. The response is streamed to the browser, added to the conversation history, and cached for later similar questions.
+1. An admin creates a subject and submits typed syllabus or historical-paper metadata and text.
+2. The backend embeds the text and atomically stores its chunks, structured source records and subject revision.
+3. Chat validates a random UUID conversation ID, subject, request type and prompt length, applies rate and concurrency limits, and redacts common email and labeled phone details.
+4. If enabled, the exact-response cache checks the current conversation and knowledge revision. No approximate global answer reuse is allowed.
+5. The backend retrieves up to five relevant subject-specific chunks (cosine similarity above 0.3), with lexical fallback when embeddings are unavailable or no matches are returned.
+6. The configured online model streams a response. Provider fallback occurs only before text has been emitted. Only complete responses enter conversation history or the optional cache.
+7. Sample papers are buffered and validated for the configured 70-mark structure; they are clearly labeled unofficial practice material.
+
+See [Day 1 launch checklist](doc/day-1-launch.md) before publishing to students.
 
 ## Technology
 
@@ -49,11 +52,11 @@ The frontend and backend have separate package manifests and lockfiles. Install 
 
 ## Requirements
 
-- Node.js 20 or newer
+- Node.js 22 recommended (Node.js 20+ required)
 - PostgreSQL with the pgvector extension available
 - A Gemini API key for embeddings
 - At least one chat provider key: Gemini, Cerebras, or Groq
-- Redis is optional for local development
+- Redis is optional for local development; configure it for any multi-instance launch
 
 ## Local development
 
@@ -115,6 +118,9 @@ npm run dev
 
 ```env
 NEXT_PUBLIC_API_URL=http://localhost:5000
+# Optional launch filters, enable only when that dataset is ready:
+# NEXT_PUBLIC_LAUNCH_SEMESTER=7
+# NEXT_PUBLIC_LAUNCH_BRANCH=IT
 ```
 
 Open `http://localhost:3000`. Create a subject at `/admin`, then add syllabus or past-paper text for that subject before asking questions.
@@ -127,11 +133,12 @@ The admin page asks for the value of `ADMIN_API_KEY` and sends it in an `Authori
 
 | Method | Route | Purpose |
 | --- | --- | --- |
-| `GET` | `/health` | Backend health response. |
-| `GET` | `/api/ai/subjects` | List subjects for the dashboard. |
+| `GET` | `/health` | Process liveness. |
+| `GET` | `/ready` | Checks database schema and configured Redis connectivity. |
+| `GET` | `/api/ai/subjects` | List subjects; optional `semester` and `branch` query filters. |
 | `POST` | `/api/ai/chat/stream` | Generate a subject-grounded answer as SSE. |
 
-Chat requests must include a `prompt`, `subjectId`, and a unique `sessionId` between 8 and 128 characters. The frontend creates a per-tab session ID; API clients must create and reuse a separate ID for each conversation. The `type` field is optional; `sample_paper` triggers the sample-paper prompt flow.
+Chat requests must include a `prompt`, `subjectId`, and a random UUID v4 `sessionId`. The frontend creates a per-tab session ID; API clients must create and reuse a separate ID for each conversation. The `type` field is optional; `sample_paper` triggers the sample-paper prompt flow.
 
 Example request:
 
@@ -139,12 +146,12 @@ Example request:
 {
   "prompt": "Explain the main topics in this unit",
   "subjectId": "<subject-id-from-api>",
-  "sessionId": "<unique-conversation-id>",
+  "sessionId": "b904f389-37d9-4c58-8fce-cc5e8ac15d26",
   "type": "chat"
 }
 ```
 
-The stream sends `data:` events containing JSON such as `{"text":"…","provider":"GROQ"}` and finishes with `data: [DONE]`.
+The stream sends `data:` events containing JSON such as `{"text":"…","provider":"GROQ"}` and finishes with `data: [DONE]` on success; failures return an error and no completion marker.
 
 ### Admin routes
 
@@ -156,11 +163,11 @@ All admin routes require the `Authorization: Bearer <ADMIN_API_KEY>` header.
 | `POST` | `/api/admin/syllabus` | Ingest syllabus text and metadata for a subject. |
 | `POST` | `/api/admin/pyq` | Ingest past-paper text and metadata for a subject. |
 
-Ingestion requires a valid `subjectId` and at least 50 characters of content.
+Ingestion requires a valid `subjectId`, 50–40,000 characters of content, and source metadata. Syllabus: unit, title, topics. PYQ: actual year, exam type, optional source URL. Import verified papers only.
 
 ## Database and migration notes
 
-The Prisma schema defines subjects, syllabus records, past-paper records, knowledge chunks, and a subject-scoped semantic cache. The vector tables use 768-dimensional embeddings and cosine similarity search.
+The Prisma schema defines subjects, syllabus records, past-paper records, knowledge chunks, and an optional conversation-scoped exact response cache. The vector tables use 768-dimensional embeddings and cosine similarity search.
 
 Before applying migrations to an existing database:
 
@@ -181,7 +188,7 @@ Deploy the frontend and backend as separate services:
 3. **Run database migrations** as a release/pre-deploy step with `npx prisma migrate deploy` before serving requests.
 4. **Deploy the frontend** from the `frontend` directory. Set `NEXT_PUBLIC_API_URL` to the deployed backend’s HTTPS origin, then build with `npm ci && npm run build` and start with `npm start` if the host uses a Node server.
 5. Set `FRONTEND_ORIGIN` on the backend to the deployed frontend origin. If the backend is behind a reverse proxy, set `TRUST_PROXY_HOPS` to the actual number of trusted proxy hops; do not enable broad proxy trust without checking the infrastructure.
-6. Confirm `/health`, load the frontend, create a subject, ingest study text, and make a streamed chat request.
+6. Confirm `/health` and `/ready`, then complete the staging checklist before exposing the student-facing frontend.
 
 Do not expose `GEMINI_API_KEY`, `CEREBRAS_API_KEY`, `GROQ_API_KEY`, `DATABASE_URL`, `DIRECT_URL`, or `ADMIN_API_KEY` in frontend configuration.
 
@@ -194,6 +201,7 @@ From the repository root, run the build checks in each project:
 cd backend
 npm ci
 npm run build
+npm test
 ```
 
 ```bash
@@ -203,16 +211,16 @@ npm ci
 npm run build
 ```
 
-The backend package does not yet have an automated test suite; its current `npm test` script is a placeholder that exits with an error. Production builds have been run for both applications, but the database migration still needs verification against a copy of the target database before production use.
+The backend regression suite covers input validation, memory/cache scoping, ingestion metadata, paper formatting, and mocked streaming/fallback. GitHub CI installs dependencies, builds and runs these tests. These unit tests do not replace database migration, Redis, real provider or load testing.
 
 ## Security and operational notes
 
 - Admin access uses one shared API key, not individual accounts or role-based login. Use a strong random secret and consider adding a proper identity and authorization system before opening the application to a broad audience.
-- The chat API rate limiter allows 30 requests per client IP per minute. It is in-memory and applies per backend process; use a shared rate-limit store for multi-instance deployments.
+- Chat defaults to 30 requests/IP/minute and 10 concurrent requests per process. Configured Redis provides shared rate limiting; limits and quotas must be verified with expected exam traffic.
 - Correct Express proxy trust configuration is required for client-IP rate limiting behind a proxy.
 - Redis is optional, but the in-memory fallback does not persist history across restarts or coordinate it across backend instances.
-- The API scrubs common email, phone, and IP patterns from prompts before processing. This should not be treated as a complete privacy or data-loss-prevention system.
+- The API scrubs common email and explicitly labeled phone patterns (technical IP and numeric examples are preserved) from prompts before processing. This should not be treated as a complete privacy or data-loss-prevention system.
 
 ## Current scope
 
-Implemented flows include subject selection, subject creation, text ingestion, vector retrieval, semantic caching, and streamed AI responses. The Explorer, Mock Tests, Analytics, and Settings pages are currently placeholders. There is no student login, multi-user account system, file/PDF upload flow, or automated backend test suite.
+Implemented flows include subject selection, subject creation, text ingestion, vector retrieval, optional exact caching, and streamed AI responses. The Explorer, Mock Tests, Analytics, and Settings pages are currently placeholders. There is no student login, multi-user account system, file/PDF upload flow.

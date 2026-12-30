@@ -46,7 +46,10 @@ export default function DashboardPage() {
     const fetchSubjects = async () => {
       try {
         const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
-        const res = await fetch(`${apiBase}/api/ai/subjects`);
+        const filters = new URLSearchParams();
+        if (process.env.NEXT_PUBLIC_LAUNCH_SEMESTER) filters.set('semester', process.env.NEXT_PUBLIC_LAUNCH_SEMESTER);
+        if (process.env.NEXT_PUBLIC_LAUNCH_BRANCH) filters.set('branch', process.env.NEXT_PUBLIC_LAUNCH_BRANCH);
+        const res = await fetch(`${apiBase}/api/ai/subjects?${filters.toString()}`);
         if (!res.ok) throw new Error(`Subject request failed (${res.status}).`);
         const data: Subject[] = await res.json();
         setSubjects(data);
@@ -62,6 +65,7 @@ export default function DashboardPage() {
   // 📡 THE BULLETPROOF SSE STREAMING PIPELINE
   const handleAISearch = async (e?: React.FormEvent, overrideQuery?: string, overrideType?: string) => {
     if (e) e.preventDefault();
+    if (isSearching) return;
     
     const finalQuery = overrideQuery || searchQuery;
     const finalType = overrideType || "chat";
@@ -91,63 +95,50 @@ export default function DashboardPage() {
         })
       });
 
-      if (!response.ok) throw new Error(`Server returned ${response.status}`);
-
-      const reader = response.body?.getReader();
-      if (!reader) throw new Error("Stream reader failed.");
-
-      const decoder = new TextDecoder();
-      let remainingBuffer = '';
-
-      const processLine = (line: string) => {
-          const cleanLine = line.trim();
-          if (!cleanLine) return;
-
-          if (cleanLine.startsWith('data: ')) {
-            const rawData = cleanLine.slice(6);
-            if (rawData === '[DONE]') return;
-
-            try {
-              const parsed = JSON.parse(rawData);
-              if (parsed.error) {
-                setAiResponse((prev) => prev + `\n\n❌ **Error:** ${parsed.error}`);
-                return;
-              }
-
-              if (parsed.text) {
-                setAiResponse((prev) => prev + parsed.text);
-              }
-              if (parsed.provider) {
-                setActiveProvider(parsed.provider);
-              }
-            } catch (err) {
-              // Ignore partial JSON chunks natively
-            }
-          }
-      };
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        remainingBuffer += decoder.decode(value, { stream: true });
-        const lines = remainingBuffer.split('\n');
-        remainingBuffer = lines.pop() || '';
-        lines.forEach(processLine);
+      if (!response.ok) {
+        const failed = await response.json().catch(() => ({}));
+        throw new Error(typeof failed.error === 'string' ? failed.error : `Server returned ${response.status}`);
       }
-      remainingBuffer += decoder.decode();
-      if (remainingBuffer.trim()) {
-        processLine(remainingBuffer);
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error('Stream reader failed.');
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      let remainingBuffer = '';
+      let completed = false;
+      const processLine = (line: string) => {
+        const cleanLine = line.trim();
+        if (!cleanLine.startsWith('data: ')) return;
+        const rawData = cleanLine.slice(6);
+        if (rawData === '[DONE]') { completed = true; return; }
+        const parsed = JSON.parse(rawData);
+        if (parsed.error) throw new Error(parsed.error);
+        if (typeof parsed.text === 'string') setAiResponse(prev => prev + parsed.text);
+        if (typeof parsed.provider === 'string') setActiveProvider(parsed.provider);
+      };
+      try {
+        while (!completed) {
+          const { done, value } = await reader.read();
+          remainingBuffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+          const lines = remainingBuffer.split('\n');
+          remainingBuffer = lines.pop() || '';
+          for (const line of lines) processLine(line);
+          if (done) break;
+        }
+        if (!completed) throw new Error('The response ended before completion. Please retry.');
+      } finally {
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
       }
     } catch (error: unknown) {
-      console.error("Stream Crash:", error);
-      setAiResponse(`\n\n❌ **System Failure:** Could not establish pipeline. Is the backend running?`);
+      const message = error instanceof Error ? error.message : 'Could not complete the response.';
+      setAiResponse(prev => prev + `\n\n**Incomplete response:** ${message}`);
+      setActiveProvider('INCOMPLETE');
     } finally {
       setIsSearching(false);
     }
   };
 
   const resetDashboard = () => {
+    window.sessionStorage.removeItem('examprep-chat-session-id');
     setShowResults(false);
     setSearchQuery('');
     setAiResponse('');
@@ -195,7 +186,7 @@ export default function DashboardPage() {
               <select 
                 value={activeSubjectId}
                 onChange={(e) => setActiveSubjectId(e.target.value)}
-                disabled={!subjects.length}
+                disabled={!subjects.length || isSearching}
                 className="bg-transparent text-slate-300 text-sm font-medium outline-none cursor-pointer appearance-none pr-4 hover:text-white transition-colors"
               >
                 {subjects.map((sub) => (
@@ -242,9 +233,9 @@ export default function DashboardPage() {
                 />
                 <ActionCard 
                   icon={<Target className="text-emerald-500" size={18} />} 
-                  title="Predicted Specs" 
-                  desc="High probability topics" 
-                  onClick={() => handleAISearch(undefined, "Generate high-probability predicted questions and key focus areas for the upcoming end-semester exam.", "prediction")}
+                  title="Revision Priorities"
+                  desc="Evidence-based topics"
+                  onClick={() => handleAISearch(undefined, "Suggest revision priorities from the available syllabus and historical papers; explain evidence gaps.", "prediction")}
                 />
                 <ActionCard 
                   icon={<FileText className="text-indigo-400" size={18} />} 
@@ -288,6 +279,7 @@ export default function DashboardPage() {
 
             <button 
               onClick={resetDashboard}
+              disabled={isSearching}
               className="text-xs text-slate-500 hover:text-white flex items-center gap-1 transition-colors pt-2"
             >
               ← Clear & Back to Dashboard
@@ -525,7 +517,7 @@ function ActionCard({ icon, title, desc, onClick }: { icon: React.ReactNode; tit
 //               </h3>
 //               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
 //                 <ActionCard icon={<Flame className="text-orange-500" size={18} />} title="Most Repeated" desc="Top AKTU PYQs" />
-//                 <ActionCard icon={<Target className="text-emerald-500" size={18} />} title="Predicted Specs" desc="High probability questions" />
+//                 <ActionCard icon={<Target className="text-emerald-500" size={18} />} title="Revision Priorities" desc="High probability questions" />
 //                 <ActionCard icon={<FileText className="text-indigo-400" size={18} />} title="Generate Mock" desc="Full 70-mark pattern" />
 //                 <ActionCard icon={<BookOpen className="text-cyan-400" size={18} />} title="Revision Notes" desc="Unit-wise AI summaries" />
 //               </div>
