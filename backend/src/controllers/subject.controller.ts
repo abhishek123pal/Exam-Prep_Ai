@@ -1,24 +1,23 @@
-import { Request, Response } from 'express';
+import type { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 
 export const getAllSubjects = async (req: Request, res: Response) => {
   try {
-    // 🛡️ Senior Tip: Never use 'SELECT *' (findMany without select) on public endpoints.
-    // Only send exactly what the frontend needs to render the dropdowns/tabs.
+    const { semester, branch } = req.query;
+    const number = typeof semester === 'string' && /^\d+$/.test(semester) ? Number(semester) : NaN;
+    if (semester !== undefined && (!Number.isInteger(number) || number < 1 || number > 12)) return res.status(400).json({ error: 'Invalid semester.' });
+    if (branch !== undefined && (typeof branch !== 'string' || !branch.trim() || branch.length > 40)) return res.status(400).json({ error: 'Invalid branch.' });
     const subjects = await prisma.subject.findMany({
-      select: {
-        id: true,
-        code: true,
-        name: true,
+      where: {
+        ...(semester !== undefined ? { semester: number } : {}),
+        ...(typeof branch === 'string' ? { branch: { equals: branch.trim(), mode: 'insensitive' as const } } : {}),
       },
-      orderBy: {
-        name: 'asc' // Keep the UI predictable
-      }
+      select: { id: true, code: true, name: true, semester: true, branch: true },
+      orderBy: [{ name: 'asc' }, { code: 'asc' }],
     });
-
-    return res.status(200).json(subjects);
-  } catch (error) {
-    console.error("❌ GET /subjects Error:", error);
-    return res.status(500).json({ error: "Failed to retrieve subjects database." });
+    return res.json(subjects);
+  } catch {
+    console.warn('Subject list unavailable.');
+    return res.status(503).json({ error: 'Could not retrieve subjects.' });
   }
 };

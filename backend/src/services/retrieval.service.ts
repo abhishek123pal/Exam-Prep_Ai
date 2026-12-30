@@ -1,47 +1,41 @@
-// backend/src/services/retrieval.service.ts
-
 import { prisma } from '../lib/prisma';
-import { getEmbedding, toPgVector } from './embedding.service';
+import { clipText } from '../utils/launch-safety';
 
-export const retrieveRelevantContext = async (
-  userQuery: string,
-  subjectId: string,
-  limit: number = 3,
-  cachedQueryVector?: string,
-) => {
-  try {
-    // 1. User के सवाल को Embedding (Vector) में बदलो
-    const queryVector = cachedQueryVector || toPgVector(await getEmbedding(userQuery, 'RETRIEVAL_QUERY'));
+type Chunk = { id: string; content: string; sourceType: string; metadata: unknown; similarity: number };
 
-    // 2. Supabase (pgvector) में Cosine Distance (<=>) का इस्तेमाल करके सर्च करो
-    // हम 1 - (distance) करके similarity score निकाल रहे हैं ताकि पता चले कितना % मैच हुआ है
-    const matchedChunks = await prisma.$queryRaw<
-      Array<{ id: string; content: string; similarity: number }>
-    >`
-      SELECT 
-        id, 
-        content, 
-      1 - (embedding <=> ${queryVector}::vector) as similarity
+function describe(chunk: Chunk): string {
+  const meta = chunk.metadata && typeof chunk.metadata === 'object' && !Array.isArray(chunk.metadata)
+    ? chunk.metadata as Record<string, unknown> : {};
+  const unit = typeof meta.unit === 'number' || typeof meta.unit === 'string' ? String(meta.unit) : '';
+  const year = typeof meta.year === 'number' || typeof meta.year === 'string' ? String(meta.year) : '';
+  return '[Source ' + chunk.id + '; ' + chunk.sourceType + (unit ? '; unit ' + unit : '') +
+    (year ? '; reported year ' + year : '') + ']\n' + clipText(chunk.content, 1400);
+}
+
+export async function retrieveRelevantContext(query: string, subjectId: string, vector: string | null, pyqOnly = false): Promise<string> {
+  let chunks: Chunk[] = [];
+  if (vector) {
+    chunks = await prisma.$queryRaw<Chunk[]>`
+      SELECT id, content, "sourceType", metadata, 1 - (embedding <=> ${vector}::vector) AS similarity
       FROM "KnowledgeChunk"
-      WHERE "subjectId" = ${subjectId}
-      ORDER BY embedding <=> ${queryVector}::vector
-      LIMIT ${limit};
+      WHERE "subjectId" = ${subjectId} AND (${!pyqOnly} OR "sourceType" = 'PYQ')
+        AND 1 - (embedding <=> ${vector}::vector) > 0.3
+      ORDER BY embedding <=> ${vector}::vector
+      LIMIT 5
     `;
-
-    // 3. अगर कोई खास मैच न मिले (जैसे similarity 0.3 से कम हो), तो कचरा ना भेजें
-    const highQualityChunks = matchedChunks.filter(chunk => chunk.similarity > 0.3);
-
-    if (highQualityChunks.length === 0) {
-      return "No relevant context found in the current syllabus material.";
-    }
-
-    // 4. सारे अच्छे चंक्स को जोड़कर एक बड़ा Context String बनाओ
-    const combinedContext = highQualityChunks.map(c => c.content).join("\n\n---\n\n");
-    
-    return combinedContext;
-
-  } catch (error) {
-    console.error("❌ Retrieval Error:", error);
-    throw new Error("Failed to retrieve context from vector database.");
   }
-};
+  if (!chunks.length) {
+    // A limited lexical fallback protects the app when the embedding API is unavailable.
+    // It is not the planned hybrid/reranker upgrade.
+    chunks = await prisma.$queryRaw<Chunk[]>`
+      SELECT id, content, "sourceType", metadata,
+        ts_rank(to_tsvector('simple', content), plainto_tsquery('simple', ${query})) AS similarity
+      FROM "KnowledgeChunk"
+      WHERE "subjectId" = ${subjectId} AND (${!pyqOnly} OR "sourceType" = 'PYQ')
+        AND to_tsvector('simple', content) @@ plainto_tsquery('simple', ${query})
+      ORDER BY similarity DESC, id
+      LIMIT 5
+    `;
+  }
+  return clipText(chunks.map(describe).join('\n\n'), 7000);
+}

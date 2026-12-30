@@ -27,6 +27,7 @@ model Subject {
   semester  Int
   branch    String
   createdAt DateTime   @default(now())
+  knowledgeRevision Int @default(0)
   pyqs      PYQ[]
   syllabus  Syllabus[]
   knowledgeChunks KnowledgeChunk[]
